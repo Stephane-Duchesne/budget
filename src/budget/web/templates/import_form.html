@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Importer un relevé</h1>
-<p class="sub">PDF Visa Desjardins, QIF ou QFX. Vous verrez un aperçu avant que rien ne soit enregistré.</p>
+<p class="sub">Relevé PDF Desjardins (Visa ou compte de caisse), QIF ou QFX. Un relevé de caisse contient plusieurs comptes : vous choisirez où va chacun. Vous verrez un aperçu avant que rien ne soit enregistré.</p>
 {% if error %}<div class="alert bad">{{ error }}</div>{% endif %}
 {% if accounts %}
 <form class="stack card" method="post" enctype="multipart/form-data">

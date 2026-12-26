@@ -1,8 +1,23 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Aperçu de l'import</h1>
-<p class="sub">{{ pv.file_name }} → {{ account.name }}{% if pv.result.statement_date %} · relevé du {{ pv.result.statement_date }}{% endif %}</p>
+{% set first = items[0][0] %}
+<p class="sub">{{ first.file_name }}{% if first.result.statement_date %} · relevé du {{ first.result.statement_date }}{% endif %}{% if items|length > 1 %} · {{ items|length }} comptes{% endif %}</p>
+{% set ns = namespace(ok=true, new=0) %}
+{% for pv, _ in items %}{% if pv.result.checks and not pv.result.reconciled %}{% set ns.ok = false %}{% endif %}{% set ns.new = ns.new + pv.count('new') %}{% endfor %}
 
+<form method="post" action="/importer/confirmer"
+  {% if not ns.ok %}onsubmit="return confirm('Les totaux ne concordent pas avec le relevé. Importer quand même ?')"{% endif %}>
+  <input type="hidden" name="token" value="{{ token }}">
+  <div class="actions">
+    <button class="btn">Importer {{ ns.new }} transactions</button>
+    <a class="btn ghost" href="/importer">Annuler</a>
+  </div>
+
+{% for pv, account_name in items %}
+{% set n = loop.index0 %}
+<h2>{{ account_name }}{% if pv.new_account %} <span class="tag new">nouveau compte</span>{% endif %}</h2>
+{% if pv.new_account %}<p class="sub">Sera créé avec un solde d'ouverture de {{ pv.new_account.opening|money }}.</p>{% endif %}
 {% if pv.already_imported %}<div class="alert">Ce fichier a déjà été importé dans ce compte. Les transactions déjà présentes seront ignorées.</div>{% endif %}
 {% for c in pv.result.checks %}
   {% if c.ok %}
@@ -16,32 +31,29 @@
 {% if pv.result.closing_balance is not none %}<div class="check ok"><span>Solde du relevé</span><span>{{ pv.result.closing_balance|money }}</span></div>{% endif %}
 {% for w in pv.result.warnings %}<div class="alert">{{ w }}</div>{% endfor %}
 
+{% if pv.candidates %}
 <div class="stats">
   <div class="card stat"><b>{{ pv.count('new') }}</b>nouvelles</div>
   <div class="card stat"><b>{{ pv.count('duplicate') }}</b>déjà présentes</div>
   <div class="card stat"><b>{{ pv.count('probable') }}</b>doublons probables</div>
 </div>
-
-<form method="post" action="/importer/confirmer"
-  {% if pv.result.checks and not pv.result.reconciled %}onsubmit="return confirm('Les totaux ne concordent pas avec le relevé. Importer quand même ?')"{% endif %}>
-  <input type="hidden" name="token" value="{{ token }}">
-  <div class="actions">
-    <button class="btn">Importer {{ pv.count('new') }} transactions</button>
-    <a class="btn ghost" href="/importer">Annuler</a>
-  </div>
-  <div class="table-wrap"><table>
-    <tr><th>Date</th><th>Bénéficiaire</th><th class="num">Montant</th><th>Statut</th></tr>
-    {% for c in pv.candidates %}
-    <tr>
-      <td>{{ c.tx.date }}</td>
-      <td>{{ c.tx.payee }}<div class="memo">{{ c.tx.memo }}</div></td>
-      <td class="num {{ 'pos' if c.tx.amount > 0 else 'neg' }}">{{ c.tx.amount|money }}</td>
-      <td><span class="tag {{ c.status }}">{{ status[c.status] }}</span>
-        {% if c.status == 'probable' %}<div class="memo">ressemble à : {{ c.match_label }}</div>
-        <label class="memo"><span><input type="checkbox" name="keep_{{ loop.index0 }}"> importer quand même</span></label>{% endif %}
-      </td>
-    </tr>
-    {% endfor %}
-  </table></div>
+<div class="table-wrap"><table>
+  <tr><th>Date</th><th>Bénéficiaire</th><th class="num">Montant</th><th>Statut</th></tr>
+  {% for c in pv.candidates %}
+  <tr>
+    <td>{{ c.tx.date }}</td>
+    <td>{{ c.tx.payee }}<div class="memo">{{ c.tx.memo }}</div></td>
+    <td class="num {{ 'pos' if c.tx.amount > 0 else 'neg' }}">{{ c.tx.amount|money }}</td>
+    <td><span class="tag {{ c.status }}">{{ status[c.status] }}</span>
+      {% if c.status == 'probable' %}<div class="memo">ressemble à : {{ c.match_label }}</div>
+      <label class="memo"><span><input type="checkbox" name="keep_{{ n }}_{{ loop.index0 }}"> importer quand même</span></label>{% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table></div>
+{% else %}
+<p class="sub">Aucune transaction ce mois-ci.</p>
+{% endif %}
+{% endfor %}
 </form>
 {% endblock %}

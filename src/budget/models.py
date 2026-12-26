@@ -53,6 +53,10 @@ class ReadResult:
     period_end: date | None = None
     closing_balance: Decimal | None = None
     account_id: str | None = None
+    # Relevés à plusieurs comptes : de quoi présenter et créer le compte.
+    account_name: str | None = None
+    nature: str | None = None              # 'asset' ou 'liability'
+    opening_balance: Decimal | None = None
 
     @property
     def reconciled(self) -> bool:

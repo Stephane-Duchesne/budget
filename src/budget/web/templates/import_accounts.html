@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Comptes du relevé</h1>
+<p class="sub">{{ file_name }} contient {{ results|length }} comptes. Choisissez où va chacun ; vous verrez ensuite l'aperçu.</p>
+<form class="stack card" method="post" action="/importer/comptes">
+  <input type="hidden" name="token" value="{{ token }}">
+  {% for r in results %}
+  {% set i = loop.index0 %}
+  <label>
+    <span><b>{{ r.account_name or r.account_id }}</b>
+      <span class="memo">· {{ r.transactions|length }} transaction{{ 's' if r.transactions|length != 1 }}{% if r.closing_balance is not none %} · solde {{ r.closing_balance|money }}{% endif %}</span></span>
+    <select name="account_{{ i }}" required>
+      <option value="" {{ 'selected' if choices[i] == '' }} disabled>— choisir —</option>
+      {% for a in accounts|sort(attribute='name') %}<option value="{{ a.id }}" {{ 'selected' if choices[i] == a.id|string }}>{{ a.name }}</option>{% endfor %}
+      <option value="new">Créer le compte « {{ r.account_name or r.account_id }} »</option>
+      <option value="skip" {{ 'selected' if choices[i] == 'skip' }}>Ne pas importer</option>
+    </select>
+  </label>
+  {% endfor %}
+  <div><button class="btn">Voir l'aperçu</button> <a class="btn ghost" href="/importer">Annuler</a></div>
+</form>
+{% endblock %}

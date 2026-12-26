@@ -19,14 +19,16 @@ n'est accessible que depuis cet ordinateur. Les données sont dans
 `~/Budget/budget.sqlite` (variable `BUDGET_DB` pour un autre emplacement).
 
 Déjà disponible : comptes (importés ou manuels) et leurs soldes, import d'un
-relevé avec aperçu, contrôle des totaux et dédoublonnage, annulation d'un
+relevé avec aperçu (un relevé de caisse à plusieurs comptes : on choisit où va
+chacun, ou on le crée ; le choix est retenu pour la fois suivante), contrôle des totaux et dédoublonnage, annulation d'un
 import, liste des transactions avec recherche.
 
 ## État des lecteurs
 
 | Lecteur | Fichiers | État |
 | --- | --- | --- |
-| PDF Visa Desjardins | relevé mensuel de carte | testé sur un relevé réel (122 transactions, totaux du sommaire concordants) |
+| PDF Visa Desjardins | relevé mensuel de carte, ancienne et nouvelle mise en page | testé sur deux relevés réels : janvier 2026 (122 transactions) et novembre 2026 (112 transactions, deux cartes, achats en USD) ; totaux du sommaire, total de chaque carte et nouveau solde concordants |
+| PDF compte Desjardins | relevé mensuel de caisse : chèques, épargne, marge de crédit, prêt | testé sur un relevé réel (6 comptes, 55 transactions, soldes concordants, 40/40 montants identiques à l'OFX) ; paiement de marge ou de prêt séparé en paiement + intérêts |
 | QIF | relevés Desjardins, sorties de StatementToQif.ps1, export complet de Quicken | testé sur des exemples |
 | QFX / OFX | compte chèques Desjardins, export Quicken | testé sur un exemple synthétique |
 

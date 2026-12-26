@@ -14,7 +14,7 @@ from fastapi.templating import Jinja2Templates
 
 from budget import categorize, importer, quicken, store
 from budget.models import ReadResult
-from budget.readers import qfx, qif, visa_desjardins_pdf
+from budget.readers import desjardins_compte_pdf, qfx, qif, visa_desjardins_pdf
 
 TEMPLATES = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
@@ -32,6 +32,8 @@ TEMPLATES.env.filters["cents"] = lambda v, cur="CAD": money(v, cents=True) + (""
 NATURES = {"asset": "Actif", "liability": "Passif (carte de crédit, prêt)"}
 KINDS = {"imported": "Importé (relevés)", "manual": "Manuel (sans relevé)"}
 CURRENCIES = {"CAD": "Dollar canadien", "USD": "Dollar américain"}
+# Formats dont l'identifiant de compte est un vrai numéro de compte bancaire.
+ACCOUNT_NUMBER_FORMATS = {desjardins_compte_pdf.FORMAT, visa_desjardins_pdf.FORMAT, qfx.FORMAT}
 STATUS = {"new": "Nouvelle", "duplicate": "Déjà présente", "probable": "Doublon probable"}
 
 
@@ -44,19 +46,22 @@ def default_db_path() -> Path:
 
 
 def read_file(path: Path) -> list[ReadResult]:
+    if desjardins_compte_pdf.sniff(path):
+        return desjardins_compte_pdf.read(path)
     if visa_desjardins_pdf.sniff(path):
         return [visa_desjardins_pdf.read(path)]
     if qfx.sniff(path):
         return qfx.read(path)
     if qif.sniff(path):
         return [qif.read(path)]
-    raise ValueError("Format non reconnu : PDF Visa Desjardins, QIF ou QFX attendus.")
+    raise ValueError("Format non reconnu : relevé PDF Desjardins (Visa ou compte), QIF ou QFX attendus.")
 
 
 def create_app(db_path: str | Path | None = None) -> FastAPI:
     app = FastAPI(title="Budget", docs_url=None, redoc_url=None)
     db = store.connect(db_path or default_db_path())
-    pending: dict[str, importer.Preview] = {}
+    pending: dict[str, list[importer.Preview]] = {}
+    pending_files: dict[str, tuple[list[ReadResult], str, str]] = {}
 
     def page(request: Request, name: str, **ctx) -> HTMLResponse:
         ctx.setdefault("accounts", store.accounts_with_balance(db))
@@ -145,24 +150,78 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             return page(request, "import_form.html", selected=account_id, error=f"Lecture impossible : {exc}")
         finally:
             path.unlink(missing_ok=True)
-        if len(results) != 1:
-            return page(request, "import_form.html", selected=account_id,
-                        error=f"Ce fichier contient {len(results)} comptes ; l'import multi-comptes arrive bientôt.")
-        pv = importer.preview(db, account_id, results[0], file.filename or "relevé", digest)
+        name = file.filename or "relevé"
+        if len(results) == 1:
+            return show_preview(request, [importer.preview(db, account_id, results[0], name, digest)])
+        # Plusieurs comptes dans le même relevé : on demande où va chacun.
         token = secrets.token_urlsafe(16)
-        pending[token] = pv
-        account = db.execute("SELECT * FROM accounts WHERE id = ?", (account_id,)).fetchone()
-        return page(request, "import_preview.html", pv=pv, token=token, account=account, status=STATUS)
+        pending_files[token] = (results, name, digest)
+        by_external = {a["external_id"]: a["id"] for a in db.execute(
+            "SELECT id, external_id FROM accounts WHERE external_id IS NOT NULL AND closed = 0")}
+        choices = [str(by_external[r.account_id]) if r.account_id in by_external
+                   else ("skip" if not r.transactions else "") for r in results]
+        return page(request, "import_accounts.html", results=results, choices=choices, token=token, file_name=name)
+
+    def show_preview(request: Request, pvs: list[importer.Preview]) -> HTMLResponse:
+        token = secrets.token_urlsafe(16)
+        pending[token] = pvs
+        names = {a["id"]: a["name"] for a in db.execute("SELECT id, name FROM accounts")}
+        items = [(pv, pv.new_account["name"] if pv.new_account else names.get(pv.account_id, "?")) for pv in pvs]
+        return page(request, "import_preview.html", items=items, token=token, status=STATUS)
+
+    @app.post("/importer/comptes", response_class=HTMLResponse)
+    async def import_accounts(request: Request):
+        form = await request.form()
+        item = pending_files.pop(str(form.get("token")), None)
+        if item is None:
+            return RedirectResponse("/importer", status_code=303)
+        results, name, digest = item
+        taken = {a["name"] for a in db.execute("SELECT name FROM accounts")}
+        pvs = []
+        for i, r in enumerate(results):
+            choice = str(form.get(f"account_{i}", "skip"))
+            if choice == "skip":
+                continue
+            if choice == "new":
+                label = r.account_name or r.account_id or f"Compte {i + 1}"
+                new_name, n = label, 2
+                while new_name in taken:
+                    new_name, n = f"{label} {n}", n + 1
+                taken.add(new_name)
+                pv = importer.preview(db, 0, r, name, digest)
+                pv.new_account = {"name": new_name, "nature": r.nature or "asset",
+                                  "opening": r.opening_balance or Decimal(0),
+                                  "opening_date": r.period_start and r.period_start.isoformat(),
+                                  "external_id": r.account_id}
+            else:
+                pv = importer.preview(db, int(choice), r, name, digest)
+            pvs.append(pv)
+        if not pvs:
+            return page(request, "import_form.html", selected=None, error="Aucun compte choisi : rien à importer.")
+        return show_preview(request, pvs)
 
     @app.post("/importer/confirmer")
     async def import_commit(request: Request):
         form = await request.form()
-        pv = pending.pop(str(form.get("token")), None)
-        if pv is None:
+        pvs = pending.pop(str(form.get("token")), None)
+        if pvs is None:
             return RedirectResponse("/importer", status_code=303)
-        keep = {int(k.split("_", 1)[1]) for k in form.keys() if k.startswith("keep_")}
-        import_id = importer.commit(db, pv, keep)
-        return RedirectResponse(f"/transactions?import_id={import_id}", status_code=303)
+        import_ids = []
+        for n, pv in enumerate(pvs):
+            if pv.new_account:
+                a = pv.new_account
+                pv.account_id = store.create_account(db, a["name"], "imported", a["nature"], a["opening"],
+                                                     a["opening_date"], a["external_id"])
+            elif pv.result.account_id and pv.result.format in ACCOUNT_NUMBER_FORMATS:
+                # Retenir le numéro de compte du relevé pour proposer ce compte la prochaine fois.
+                with db:
+                    db.execute("UPDATE accounts SET external_id = ? WHERE id = ? AND external_id IS NULL",
+                               (pv.result.account_id, pv.account_id))
+            keep = {int(k.rsplit("_", 1)[1]) for k in form.keys() if k.startswith(f"keep_{n}_")}
+            import_ids.append(importer.commit(db, pv, keep))
+        if len(import_ids) == 1:
+            return RedirectResponse(f"/transactions?import_id={import_ids[0]}", status_code=303)
+        return RedirectResponse("/", status_code=303)
 
     @app.post("/imports/{import_id}/annuler")
     def import_undo(import_id: int):

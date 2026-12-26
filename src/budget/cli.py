@@ -10,10 +10,12 @@ import sys
 from pathlib import Path
 
 from budget.models import ReadResult
-from budget.readers import qfx, qif, visa_desjardins_pdf
+from budget.readers import desjardins_compte_pdf, qfx, qif, visa_desjardins_pdf
 
 
 def read_any(path: Path) -> list[ReadResult]:
+    if desjardins_compte_pdf.sniff(path):
+        return desjardins_compte_pdf.read(path)
     if visa_desjardins_pdf.sniff(path):
         return [visa_desjardins_pdf.read(path)]
     if qfx.sniff(path):
@@ -36,7 +38,8 @@ def money(v) -> str:
 
 
 def report(path: Path, result: ReadResult) -> bool:
-    print(f"{path.name} : {len(result.transactions)} transactions ({result.format})")
+    where = f" · {result.account_name}" if result.account_name else ""
+    print(f"{path.name}{where} : {len(result.transactions)} transactions ({result.format})")
     for w in result.warnings:
         print(f"  ATTENTION {w}")
     for c in result.checks:

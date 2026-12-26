@@ -134,3 +134,34 @@ def test_categorie_en_ligne(tmp_path):
     assert r.json()["category"] == "Animaux : Vétérinaire"
     assert client.post("/api/transactions/2/confirmer").json() == {"ok": True}
     assert "à vérifier" not in client.get("/transactions").text
+
+
+def test_import_plusieurs_comptes(tmp_path, fixtures):
+    """Un fichier à deux comptes : on choisit où va chacun, l'un est créé à l'import."""
+    client = TestClient(create_app(tmp_path / "test.sqlite"))
+    client.post("/comptes/nouveau", data={"name": "Chèques", "kind": "imported", "nature": "asset", "opening": "0"})
+
+    one = (fixtures / "checking.qfx").read_text()
+    head, rest = one.split("<STMTTRNRS>", 1)
+    block, tail = rest.split("</STMTTRNRS>", 1)
+    second = block.replace("12345-EOP", "12345-ES01").replace("HYDRO-QUEBEC", "VIREMENT EPARGNE")
+    two = f"{head}<STMTTRNRS>{block}</STMTTRNRS><STMTTRNRS>{second}</STMTTRNRS>{tail}".encode()
+
+    r = client.post("/importer", data={"account_id": "1"}, files={"file": ("comptes.qfx", two)})
+    assert "contient 2 comptes" in r.text and "12345-ES01" in r.text
+    token = r.text.split('name="token" value="')[1].split('"')[0]
+
+    pv = client.post("/importer/comptes", data={"token": token, "account_0": "1", "account_1": "new"})
+    assert "Importer 6 transactions" in pv.text and "nouveau compte" in pv.text
+    token = pv.text.split('name="token" value="')[1].split('"')[0]
+    client.post("/importer/confirmer", data={"token": token})
+
+    home = client.get("/").text
+    assert "12345-ES01" in home   # compte créé, nommé d'après le relevé
+    tx = client.get("/transactions").text
+    assert "VIREMENT EPARGNE" in tx and "HYDRO-QUEBEC" in tx
+
+    # La prochaine fois, chaque compte du relevé est proposé d'office.
+    again = client.post("/importer", data={"account_id": "1"}, files={"file": ("comptes.qfx", two)})
+    assert again.text.count("selected>") >= 2
+    assert '<option value="1" selected>' in again.text

@@ -3,6 +3,13 @@
 Port en Python de StatementToQif.ps1 : mêmes motifs, même règle de signe, même
 déduction de l'année et même contrôle des totaux du sommaire.
 
+Deux mises en page sont reconnues :
+- l'ancienne (jusqu'au début de 2026) : dates « JJ MM », marchand et ville en
+  colonnes séparées, taux BONIDOLLARS sur chaque achat ;
+- la nouvelle (vue sur le relevé de novembre 2026) : dates « AAAA/MM/JJ »,
+  marchand et ville dans une seule description, une section par carte, et deux
+  lignes de plus pour un achat en devise étrangère.
+
 Différences avec le script :
 - le texte n'est pas obtenu par `pdftotext -layout` (programme externe) mais
   reconstruit à partir de la position des mots sur la page (pdfplumber) ;
@@ -175,6 +182,12 @@ def _resolve_year(ref: date, month: int, day: int, forced_year: int | None) -> d
 
 
 def parse_lines(lines: list[Line], year: int | None = None) -> ReadResult:
+    if any(NEW_TX_PATTERN.match(ln.text) for ln in lines):
+        return parse_new_layout(lines)
+    return parse_old_layout(lines, year)
+
+
+def parse_old_layout(lines: list[Line], year: int | None = None) -> ReadResult:
     result = ReadResult(format=FORMAT)
     texts = [ln.text for ln in lines]
 
@@ -247,6 +260,183 @@ def parse_lines(lines: list[Line], year: int | None = None) -> ReadResult:
     return result
 
 
+# --- Nouvelle mise en page (novembre 2026) -------------------------------------
+
+AMOUNT = r"\d{1,3}(?:[  ]\d{3})*,\d{2}"
+
+# 2026/10/06   2026/10/06   IGA EXTRA #8021 CHAMBLY QC   12,34
+NEW_TX_PATTERN = re.compile(
+    r"^\s*(?P<date>\d{4}/\d{2}/\d{2})\s+(?P<posted>\d{4}/\d{2}/\d{2})\s+"
+    r"(?P<desc>.+?)\s+(?P<amt>-?" + AMOUNT + r")\s*(?P<cr>CR)?\s*$"
+)
+NEW_LOOKS_LIKE_TX = re.compile(r"^\s*\d{4}/\d{2}/\d{2}\s")
+
+# « Transactions effectuées avec la carte de : NOM   XXXX XXXX XXXX 1111 » / « Opérations au compte   XXXX ... 1234 »
+SECTION_PATTERN = re.compile(r"^\s*(?:(?P<card>Transactions effectu.es avec la carte)|Op.rations au compte).*?(?P<last4>\d{4})\s*$")
+SECTION_TOTAL_PATTERN = re.compile(r"^\s*Total\s*:\s*(?P<amt>" + AMOUNT + r")\s*$")
+
+# Achat en devise : une ligne « USD » puis « 5.75 X  1.40000000 ».
+CURRENCY_PATTERN = re.compile(r"^\s*(?P<cur>[A-Z]{3})\s*$")
+RATE_PATTERN = re.compile(r"^\s*(?P<amt>\d[\d,]*\.\d+)\s+X\s+(?P<rate>\d+\.\d+)\s*$")
+
+NEW_STATEMENT_DATE_PATTERN = re.compile(
+    r"Date du relev.\s+Jour\s+(?P<d>\d{1,2})\s+Mois\s+(?P<m>\d{1,2})\s+Ann.e\s+(?P<y>\d{4})"
+)
+ACCOUNT_NUMBER_PATTERN = re.compile(r"^\s*XXXX XXXX XXXX (?P<last4>\d{4})\s*$")
+
+# Sommaire du compte. Le montant peut être sur la ligne suivante (« NOUVEAU SOLDE TOTAL » puis « = 123,45 »).
+NEW_SUMMARY = {
+    "previous": re.compile(r"SOLDE TOTAL PR.C.DENT\s+(?P<amt>-?" + AMOUNT + r")"),
+    "payments": re.compile(r"^\s*PAIEMENTS\s+-\s+(?P<amt>" + AMOUNT + r")"),
+    "credits": re.compile(r"^\s*CR.DITS\s+-\s+(?P<amt>" + AMOUNT + r")"),
+    "purchases": re.compile(r"^\s*ACHATS / D.BITS\s+\+\s+(?P<amt>" + AMOUNT + r")"),
+    "advances": re.compile(r"^\s*AVANCES D'ARGENT\s+\+\s+(?P<amt>" + AMOUNT + r")"),
+    "fees": re.compile(r"^\s*FRAIS DE CR.DIT\s+\+\s+(?P<amt>" + AMOUNT + r")"),
+    "new": re.compile(r"NOUVEAU SOLDE TOTAL\s*\n?\s*=\s*(?P<amt>-?" + AMOUNT + r")(?P<cr>\s*CR)?"),
+}
+
+# Ville et province à la fin de la description. Une ville tient en 13 caractères
+# au plus (« SAINT-JEAN-SU ») ; ces premiers mots appartiennent à la ville qui suit.
+PROVINCE_PATTERN = re.compile(r"\s+[A-Z]{2}$")
+CITY_FIRST_WORDS = {
+    "NORTH", "SOUTH", "EAST", "WEST", "NEW", "RICHMOND", "GREENFIELD", "SAINT", "SAINTE", "ST", "STE",
+    "MONT", "POINTE", "VAL", "PORT", "BAIE", "CAP", "GRAND", "ILE", "NOTRE", "LAC", "SAN", "SANTA",
+    "LOS", "LAS", "SALT", "NIAGARA", "THUNDER", "SAULT", "PRINCE", "TROIS", "DEUX", "PALO", "LONG",
+}
+CITY_MAX = 13
+
+
+def split_merchant(desc: str, line: Line | None = None, desc_offset: int = 0) -> str:
+    """Marchand sans la ville ni la province : « IGA EXTRA #8021 CHAMBLY QC » -> « IGA EXTRA #8021 ».
+
+    Le relevé ne sépare plus les deux colonnes. On retire la province (deux lettres),
+    puis la ville : ce qui suit un grand blanc s'il y en a un sur la page, sinon le
+    dernier mot (avec le mot d'avant si c'est un début de nom de ville connu).
+    """
+    text = re.sub(r"\s+", " ", desc).strip()
+    m = PROVINCE_PATTERN.search(text)
+    if not m or " " not in text[:m.start()]:
+        return text
+    text = text[:m.start()]
+
+    # Grand blanc entre deux mots (le champ marchand était complété par des espaces).
+    if line is not None and line.words:
+        words = [w for w in line.words if w.offset >= desc_offset]
+        for a, b in zip(words, words[1:]):
+            pitch = _char_width(a.chars[-1]) if a.chars else 2.0
+            if b.x0 - a.x1 >= 4 * max(pitch, 2.0):
+                head = re.sub(r"\s+", " ", line.text[desc_offset:b.offset]).strip()
+                if head and len(head) < len(text):
+                    return head
+                break
+
+    words = text.split(" ")
+    city = [words.pop()]
+    if len(words) > 1 and words[-1].upper() in CITY_FIRST_WORDS and len(words[-1]) + 1 + len(city[0]) <= CITY_MAX:
+        city.insert(0, words.pop())
+    return " ".join(words)
+
+
+def parse_new_layout(lines: list[Line]) -> ReadResult:
+    result = ReadResult(format=FORMAT)
+    texts = [ln.text for ln in lines]
+    joined = "\n".join(texts)
+
+    m = NEW_STATEMENT_DATE_PATTERN.search(joined)
+    if m:
+        result.statement_date = date(int(m["y"]), int(m["m"]), int(m["d"]))
+    for t in texts:
+        a = ACCOUNT_NUMBER_PATTERN.match(t)
+        if a:
+            result.account_id = a["last4"]
+            break
+
+    card, on_card = None, False
+    section_sums: dict[str, Decimal] = {}
+    section_totals: dict[str, Decimal] = {}
+    pending_currency = None
+    for ln in lines:
+        line = ln.text
+        s = SECTION_PATTERN.match(line)
+        if s:
+            card = s["last4"]
+            on_card = bool(s["card"])
+            section_sums.setdefault(card, Decimal(0))
+            continue
+        tot = SECTION_TOTAL_PATTERN.match(line)
+        if tot and card is not None:
+            section_totals[card] = parse_amount(tot["amt"])
+            continue
+        c = CURRENCY_PATTERN.match(line)
+        if c and result.transactions:
+            pending_currency = c["cur"]
+            continue
+        r = RATE_PATTERN.match(line)
+        if r and pending_currency and result.transactions:
+            last = result.transactions[-1]
+            note = f"{pending_currency} {r['amt']} × {r['rate']}"
+            result.transactions[-1] = Transaction(
+                date=last.date, amount=last.amount, payee=last.payee, memo=f"{last.memo} · {note}",
+                posted_date=last.posted_date, raw=f"{last.raw} | {line.strip()}",
+            )
+            pending_currency = None
+            continue
+        pending_currency = None
+
+        t = NEW_TX_PATTERN.match(line)
+        if not t:
+            if NEW_LOOKS_LIKE_TX.match(line):
+                result.warnings.append(f"Ligne ignorée (à vérifier) : {line.strip()}")
+            continue
+        try:
+            tx_date = date(*map(int, t["date"].split("/")))
+            posted = date(*map(int, t["posted"].split("/")))
+        except ValueError:
+            result.warnings.append(f"Date impossible, ligne ignorée : {line.strip()}")
+            continue
+        amount = parse_amount(t["amt"])
+        is_credit = bool(t["cr"]) or amount < 0
+        value = abs(amount) if is_credit else -amount
+        desc = re.sub(r"\s+", " ", t["desc"]).strip()
+        payee = split_merchant(t["desc"], ln, t.start("desc"))
+        memo = desc + (f" · carte {card}" if card and on_card else "")
+        result.transactions.append(Transaction(
+            date=tx_date, amount=value, payee=payee, memo=memo, posted_date=posted, raw=line.strip(),
+        ))
+        if card is not None:
+            section_sums[card] += -value
+
+    if not result.transactions:
+        result.warnings.append("Aucune transaction trouvée : la mise en page du relevé a peut-être changé.")
+
+    found = {}
+    for key, pat in NEW_SUMMARY.items():
+        m = pat.search(joined) if key in ("previous", "new") else next(
+            (x for x in (pat.match(t) for t in texts) if x), None)
+        if m:
+            v = parse_amount(m["amt"])
+            found[key] = -v if m.groupdict().get("cr") else v
+
+    charges = -sum((t.amount for t in result.transactions if t.amount < 0), Decimal(0))
+    credits = sum((t.amount for t in result.transactions if t.amount > 0), Decimal(0))
+    debit_keys = ("purchases", "advances", "fees")
+    credit_keys = ("payments", "credits")
+    result.checks = [
+        Check("Achats / débits", charges,
+              sum((found[k] for k in debit_keys if k in found), Decimal(0)) if "purchases" in found else None),
+        Check("Paiements / crédits", credits,
+              sum((found[k] for k in credit_keys if k in found), Decimal(0)) if "payments" in found else None),
+    ]
+    for card_no, expected in section_totals.items():
+        result.checks.append(Check(f"Total carte {card_no}", section_sums.get(card_no, Decimal(0)), expected))
+    if "new" in found:
+        # Solde d'une carte : dette en négatif dans l'application.
+        result.closing_balance = -found["new"]
+        if "previous" in found:
+            result.checks.append(Check("Nouveau solde", found["previous"] + charges - credits, found["new"]))
+    return result
+
+
 def read(path: str | Path, year: int | None = None) -> ReadResult:
     """Lit un relevé PDF Visa Desjardins."""
     return parse_lines(extract_lines(path), year=year)
@@ -258,7 +448,12 @@ def sniff(path: str | Path) -> bool:
         return False
     try:
         with pdfplumber.open(path) as pdf:
-            first = pdf.pages[0].extract_text() or ""
+            first = (pdf.pages[0].extract_text() or "").upper()
+            if "VISA" not in first or "TRANSACTIONS COURANTES" not in first:
+                return False
+            # La nouvelle mise en page n'écrit « Desjardins » que dans le logo (image) :
+            # les BONIDOLLARS, programme propre à Desjardins, la trahissent.
+            text = " ".join((p.extract_text() or "") for p in pdf.pages).upper()
     except Exception:
         return False
-    return "DESJARDINS" in first.upper() and "VISA" in first.upper()
+    return "DESJARDINS" in text or "BONIDOLLARS" in text

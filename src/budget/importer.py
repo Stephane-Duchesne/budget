@@ -32,6 +32,7 @@ class Preview:
     result: ReadResult
     candidates: list[Candidate] = field(default_factory=list)
     already_imported: bool = False
+    new_account: dict | None = None  # compte à créer au moment de l'import (relevé à plusieurs comptes)
 
     def count(self, status: str) -> int:
         return sum(c.status == status for c in self.candidates)
