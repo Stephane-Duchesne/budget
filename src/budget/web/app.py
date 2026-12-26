@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import tempfile
+from urllib.parse import quote
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from budget import categorize, importer, quicken, store
+from budget import categorize, importer, quicken, store, transfers
 from budget.models import ReadResult
 from budget.readers import desjardins_compte_pdf, qfx, qif, visa_desjardins_pdf
 
@@ -271,7 +272,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.get("/transactions", response_class=HTMLResponse)
     def transactions(request: Request, compte: int | None = None, q: str = "", import_id: int | None = None,
-                     statut: str = ""):
+                     statut: str = "", virements: int | None = None, ambigus: int | None = None):
         where, args = [], []
         if statut == "a_verifier":
             where.append("t.status != 'confirmed' AND t.transfer_id IS NULL")
@@ -286,7 +287,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                " (SELECT COALESCE(p.name || ' : ', '') || c.name FROM splits s JOIN categories c ON c.id = s.category_id"
                "  LEFT JOIN categories p ON p.id = c.parent_id WHERE s.transaction_id = t.id LIMIT 1) AS category,"
                " (SELECT a2.name FROM transactions o JOIN accounts a2 ON a2.id = o.account_id"
-               "  WHERE o.id = t.transfer_id) AS transfer_with"
+               "  WHERE o.id = t.transfer_id) AS transfer_with,"
+               " (SELECT a3.name FROM accounts a3 WHERE a3.id = t.transfer_account_id) AS transfer_pending"
                " FROM transactions t JOIN accounts a ON a.id = t.account_id"
                + (" WHERE " + " AND ".join(where) if where else "")
                + " ORDER BY t.date DESC, t.id DESC LIMIT 500")
@@ -295,7 +297,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         to_review = db.execute("SELECT COUNT(*) FROM transactions WHERE status != 'confirmed'"
                                " AND transfer_id IS NULL").fetchone()[0]
         return page(request, "transactions.html", rows=rows, total=total, compte=compte, q=q, import_id=import_id,
-                    statut=statut, to_review=to_review, sources=categorize.SOURCES,
+                    statut=statut, to_review=to_review, linked=virements, ambiguous=ambigus, sources=categorize.SOURCES,
                     category_list=sorted(categorize.category_paths(db).values(), key=str.lower),
                     back=str(request.url.path) + ("?" + request.url.query if request.url.query else ""))
 
@@ -346,7 +348,16 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             "SELECT id, payee, memo FROM transactions WHERE status != 'confirmed' AND transfer_id IS NULL AND id != ?",
             (tx_id,)) if categorize.same_merchant(key, categorize.merchant_key(r["payee"], r["memo"]))]
         paths = categorize.category_paths(db)
+        partner = db.execute("SELECT t.*, a.name AS account FROM transactions t JOIN accounts a ON a.id = t.account_id"
+                             " WHERE t.id = ?", (t["transfer_id"],)).fetchone() if t["transfer_id"] else None
+        pending = db.execute("SELECT name FROM accounts WHERE id = ?",
+                             (t["transfer_account_id"],)).fetchone() if t["transfer_account_id"] else None
+        matches = [] if partner else transfers.candidates(db, t, transfers.MANUAL_DAYS, open_only=False)
+        others = db.execute("SELECT id, name, kind FROM accounts WHERE id != ? AND closed = 0 ORDER BY name",
+                            (t["account_id"],)).fetchall()
         return page(request, "transaction_edit.html", t=t, splits=splits, key=key, similar=len(similar),
+                    partner=partner, pending=pending and pending["name"], matches=matches, others=others,
+                    choose=request.query_params.get("choisir") == "1",
                     categories=sorted(paths.items(), key=lambda kv: kv[1].lower()),
                     current=splits[0]["category_id"] if len(splits) == 1 else None,
                     sources=categorize.SOURCES, back=_safe_back(back))
@@ -369,6 +380,31 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 if categorize.same_merchant(key, categorize.merchant_key(r["payee"], r["memo"])):
                     categorize.set_category(db, r["id"], cat)
         return RedirectResponse(_safe_back(back), status_code=303)
+
+    @app.post("/transactions/{tx_id}/virement")
+    def make_transfer(tx_id: int, with_tx: str = Form(""), account_id: str = Form(""),
+                      back: str = Form("/transactions")):
+        back = _safe_back(back)
+        if with_tx.isdigit():
+            t = db.execute("SELECT * FROM transactions WHERE id = ?", (tx_id,)).fetchone()
+            ok = t is not None and any(
+                c["id"] == int(with_tx) for c in transfers.candidates(db, t, transfers.MANUAL_DAYS, open_only=False))
+            if ok:
+                transfers.link(db, tx_id, int(with_tx))
+        elif account_id.isdigit():
+            if transfers.to_account(db, tx_id, int(account_id)) == "choose":
+                return RedirectResponse(f"/transactions/{tx_id}?choisir=1&back={quote(back)}", status_code=303)
+        return RedirectResponse(back, status_code=303)
+
+    @app.post("/transactions/{tx_id}/defaire-virement")
+    def undo_transfer(tx_id: int, back: str = Form("/transactions")):
+        transfers.unlink(db, tx_id)
+        return RedirectResponse(f"/transactions/{tx_id}?back={quote(_safe_back(back))}", status_code=303)
+
+    @app.post("/virements/detecter")
+    def detect_transfers():
+        linked, ambiguous = transfers.auto_link(db)
+        return RedirectResponse(f"/transactions?virements={linked}&ambigus={ambiguous}", status_code=303)
 
     @app.post("/categories/depart")
     def starter_categories(back: str = Form("/transactions")):

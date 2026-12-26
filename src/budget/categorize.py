@@ -189,13 +189,13 @@ def set_category(db, transaction_id: int, category_id: int | None) -> None:
         t = db.execute("SELECT amount_cents FROM transactions WHERE id = ?", (transaction_id,)).fetchone()
         db.execute("DELETE FROM splits WHERE transaction_id = ?", (transaction_id,))
         if category_id is None:
-            db.execute("UPDATE transactions SET status = 'to_categorize', category_source = NULL WHERE id = ?",
-                       (transaction_id,))
+            db.execute("UPDATE transactions SET status = 'to_categorize', category_source = NULL,"
+                       " transfer_account_id = NULL WHERE id = ?", (transaction_id,))
             return
         db.execute("INSERT INTO splits (transaction_id, category_id, amount_cents) VALUES (?,?,?)",
                    (transaction_id, category_id, t["amount_cents"]))
-        db.execute("UPDATE transactions SET status = 'confirmed', category_source = 'user' WHERE id = ?",
-                   (transaction_id,))
+        db.execute("UPDATE transactions SET status = 'confirmed', category_source = 'user',"
+                   " transfer_account_id = NULL WHERE id = ?", (transaction_id,))
 
 
 def confirm(db, transaction_ids: list[int]) -> int:

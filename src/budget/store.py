@@ -10,7 +10,7 @@ import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA_V1 = """
 CREATE TABLE accounts (
@@ -103,7 +103,12 @@ ALTER TABLE transactions ADD COLUMN category_source TEXT;
 ALTER TABLE rules ADD COLUMN source TEXT NOT NULL DEFAULT 'rule';
 """
 
-MIGRATIONS = {1: SCHEMA_V1, 2: SCHEMA_V2, 3: SCHEMA_V3}
+# v4 : virement indiqué vers un compte dont la contrepartie n'est pas encore importée.
+SCHEMA_V4 = """
+ALTER TABLE transactions ADD COLUMN transfer_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL;
+"""
+
+MIGRATIONS = {1: SCHEMA_V1, 2: SCHEMA_V2, 3: SCHEMA_V3, 4: SCHEMA_V4}
 
 
 def to_cents(amount: Decimal) -> int:

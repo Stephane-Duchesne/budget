@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path
 
-from budget import categorize
+from budget import categorize, transfers
 from budget.models import ReadResult, Transaction
 from budget.store import to_cents
 from budget.text import clean_label, similarity
@@ -129,6 +129,7 @@ def commit(db, pv: Preview, keep_probable: set[int] | None = None) -> int:
                  to_cents(t.amount), t.payee, t.memo, clean_label(t.payee or t.memo),
                  t.fitid, import_id, t.raw),
             ).lastrowid)
+    transfers.auto_link(db, new_ids)
     categorize.apply(db, new_ids)
     return import_id
 
@@ -136,6 +137,8 @@ def commit(db, pv: Preview, keep_probable: set[int] | None = None) -> int:
 def undo(db, import_id: int) -> int:
     """Annule un import d'un bloc. Renvoie le nombre de transactions retirées."""
     with db:
+        ids = [r[0] for r in db.execute("SELECT id FROM transactions WHERE import_id = ?", (import_id,))]
+        transfers.release_partners(db, ids)
         n = db.execute("DELETE FROM transactions WHERE import_id = ?", (import_id,)).rowcount
         db.execute("DELETE FROM imports WHERE id = ?", (import_id,))
     return n

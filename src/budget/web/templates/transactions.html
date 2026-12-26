@@ -14,6 +14,7 @@
   <input name="q" value="{{ q }}" placeholder="Rechercher un bénéficiaire">
   <button class="btn ghost">Filtrer</button>
 </form>
+{% if linked is not none %}<div class="alert">{{ linked }} virement{{ 's' if linked > 1 }} lié{{ 's' if linked > 1 }} automatiquement.{% if ambiguous %} {{ ambiguous }} transaction{{ 's' if ambiguous > 1 }} {{ 'ont' if ambiguous > 1 else 'a' }} plusieurs contreparties possibles : ouvrez-les dans « À vérifier » pour choisir.{% endif %}</div>{% endif %}
 {% set proposed = rows|selectattr('status', 'equalto', 'proposed')|list %}
 <div class="actions">
   {% if proposed %}
@@ -23,6 +24,7 @@
     <button class="btn">Confirmer {{ "la proposition affichée" if proposed|length == 1 else "les " ~ proposed|length ~ " propositions affichées" }}</button>
   </form>
   {% endif %}
+  <form method="post" action="/virements/detecter"><button class="btn ghost">Détecter les virements</button></form>
   {% if to_review %}
   <form method="post" action="/categoriser"><input type="hidden" name="back" value="{{ back }}">
     <button class="btn ghost">Relancer la catégorisation</button></form>
@@ -36,7 +38,8 @@
     <td class="date">{{ t.date }}</td>
     <td><a class="plain" href="/transactions/{{ t.id }}?back={{ back|urlencode }}">{{ t.payee }}</a><div class="memo">{{ t.memo }}</div></td>
     <td class="hide-sm">{{ t.account }}</td>
-    <td class="catcell">{% if t.transfer_with %}<span class="tag">Virement : {{ t.transfer_with }}</span>
+    <td class="catcell">{% if t.transfer_with %}<a href="/transactions/{{ t.id }}?back={{ back|urlencode }}"><span class="tag">Virement : {{ t.transfer_with }}</span></a>
+      {% elif t.transfer_pending %}<a href="/transactions/{{ t.id }}?back={{ back|urlencode }}"><span class="tag probable">Virement : {{ t.transfer_pending }} (en attente)</span></a>
       {% elif t.n_splits > 1 %}<a href="/transactions/{{ t.id }}?back={{ back|urlencode }}"><span class="tag">Ventilée ({{ t.n_splits }})</span></a>
       {% else %}<div class="catedit {{ t.status }}">
         <input class="cat" list="cats" data-id="{{ t.id }}" value="{{ t.category or '' }}" data-orig="{{ t.category or '' }}"

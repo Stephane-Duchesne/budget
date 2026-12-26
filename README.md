@@ -21,7 +21,9 @@ n'est accessible que depuis cet ordinateur. Les données sont dans
 Déjà disponible : comptes (importés ou manuels) et leurs soldes, import d'un
 relevé avec aperçu (un relevé de caisse à plusieurs comptes : on choisit où va
 chacun, ou on le crée ; le choix est retenu pour la fois suivante), contrôle des totaux et dédoublonnage, annulation d'un
-import, liste des transactions avec recherche.
+import, liste des transactions avec recherche, virements entre vos comptes (liés
+automatiquement à l'import quand une seule contrepartie convient, sinon choisis
+dans l'écran de la transaction ; un lien se défait d'un clic).
 
 ## État des lecteurs
 

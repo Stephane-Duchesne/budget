@@ -3,7 +3,19 @@
 <h1>{{ t.payee or t.memo }}</h1>
 <p class="sub">{{ t.date }} · {{ t.account }} · <strong>{{ t.amount_cents|cents }}</strong>
   {% if t.status == 'proposed' %} · proposée par : {{ sources.get(t.category_source, '?') }}{% endif %}</p>
-{% if t.transfer_id %}<div class="alert">Cette transaction est un virement entre deux de vos comptes : elle n'a pas de catégorie.</div>
+
+{% if partner %}
+<div class="card stack">
+  <div>Virement avec <b>{{ partner.account }}</b> : {{ partner.date }} · {{ partner.payee or partner.memo }} · {{ partner.amount_cents|cents }}.
+    Un virement n'a pas de catégorie.</div>
+  <form method="post" action="/transactions/{{ t.id }}/defaire-virement"><input type="hidden" name="back" value="{{ back }}">
+    <button class="btn ghost">Défaire le virement</button> <a class="btn ghost" href="{{ back }}">Retour</a></form>
+</div>
+{% else %}
+{% if pending %}
+<div class="alert">Virement vers <b>{{ pending }}</b>, en attente : il sera lié quand la transaction correspondante de ce compte sera importée.
+  <form method="post" action="/transactions/{{ t.id }}/defaire-virement" style="display:inline"><input type="hidden" name="back" value="{{ back }}">
+    <button class="btn ghost">Défaire</button></form></div>
 {% elif splits|length > 1 %}<div class="alert">Transaction ventilée en {{ splits|length }} catégories : choisir une catégorie remplace la ventilation.</div>{% endif %}
 {% if not categories %}
 <div class="card">Aucune catégorie pour l'instant.
@@ -22,6 +34,31 @@
   {% if similar %}<label class="check"><input type="checkbox" name="similar" value="1" checked> Appliquer aussi {{ "à l'autre transaction" if similar == 1 else "aux " ~ similar ~ " autres transactions" }} à vérifier de ce marchand</label>{% endif %}
   {% endif %}
   <div><button class="btn">{{ 'Confirmer' if t.status == 'proposed' else 'Enregistrer' }}</button> <a class="btn ghost" href="{{ back }}">Retour</a></div>
+</form>
+{% endif %}
+
+<h2>Virement entre vos comptes</h2>
+{% if choose %}<div class="alert">Plusieurs transactions de ce compte conviennent : choisissez la bonne ci-dessous.</div>{% endif %}
+{% if matches %}
+<form class="stack card" method="post" action="/transactions/{{ t.id }}/virement">
+  <input type="hidden" name="back" value="{{ back }}">
+  <div class="memo">Transactions d'un autre compte au montant opposé, à 7 jours près :</div>
+  {% for m in matches %}
+  <label class="check"><input type="radio" name="with_tx" value="{{ m.id }}" {{ 'checked' if loop.first and matches|length == 1 }} required>
+    {{ m.date }} · {{ m.account }} · {{ m.payee or m.memo }} · {{ m.amount_cents|cents }}</label>
+  {% endfor %}
+  <div><button class="btn">Lier en virement</button></div>
+</form>
+{% endif %}
+<form class="stack card" method="post" action="/transactions/{{ t.id }}/virement">
+  <input type="hidden" name="back" value="{{ back }}">
+  <label>{{ 'Ou virement' if matches else 'Virement' }} avec le compte
+    <select name="account_id" required>
+      <option value="">Choisir…</option>
+      {% for a in others %}<option value="{{ a.id }}">{{ a.name }}{% if a.kind == 'manual' %} (manuel){% endif %}</option>{% endfor %}
+    </select></label>
+  <div class="memo">Si l'autre côté n'est pas encore importé, le virement attend son relevé. Pour un compte manuel, l'autre côté est créé.</div>
+  <div><button class="btn ghost">Marquer comme virement</button></div>
 </form>
 {% endif %}
 {% endblock %}
