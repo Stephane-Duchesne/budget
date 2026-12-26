@@ -15,8 +15,13 @@ dependencies = [
 [project.scripts]
 budget = "budget.web.app:main"
 
+[project.gui-scripts]
+# Sans fenêtre de terminal ; fenêtre d'application si l'extra « app » est installé.
+budget-app = "budget.desktop:main"
+
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.28"]
+app = ["pywebview>=6,<7"]
 
 [build-system]
 requires = ["setuptools>=68"]

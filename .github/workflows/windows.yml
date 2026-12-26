@@ -1,0 +1,73 @@
+# Construit l'application Windows (Budget.exe + installateur).
+# - à chaque poussée sur main : installateur disponible dans les « artifacts » de l'exécution ;
+# - sur une étiquette v* (ex. v0.2.0) : publié en plus comme version (Releases).
+name: Application Windows
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v="$(grep -m1 '^version' pyproject.toml | cut -d'"' -f2)-dev.${GITHUB_RUN_NUMBER}"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Dépendances
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[app,dev]" pyinstaller
+
+      - name: Tests
+        run: python -m pytest -q
+
+      - name: Exécutable (PyInstaller)
+        run: >
+          pyinstaller --noconfirm --clean --windowed --name Budget
+          --icon packaging/budget.ico
+          --collect-data budget
+          --collect-all webview
+          --collect-all pypdfium2 --collect-all pdfminer
+          packaging/budget_app.py
+
+      - name: Vérification de l'exécutable
+        shell: bash
+        run: |
+          ./dist/Budget/Budget.exe --selftest
+
+      - name: Installateur (Inno Setup)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue) -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" packaging\budget.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Budget-${{ steps.version.outputs.version }}-windows
+          path: dist/Budget-*-installation.exe
+
+      - name: Publication (étiquette v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Budget-*-installation.exe
+          generate_release_notes: true

@@ -6,13 +6,36 @@ service externe, et rapports.
 
 Document de conception : https://claude.ai/artifact/KW97ggjtHViWomwD9bnVAP
 
-## Lancer l'application
+## Installer l'application (Windows)
+
+Télécharger `Budget-<version>-installation.exe` (page Releases du dépôt, ou
+« Artifacts » de la dernière exécution de « Application Windows » dans Actions)
+et l'ouvrir. Pas besoin de Python, de Git ni de droits d'administrateur :
+Budget s'installe pour l'utilisateur, avec un raccourci dans le menu Démarrer
+(et sur le bureau si coché). L'application s'ouvre dans sa propre fenêtre ;
+fermer la fenêtre quitte Budget.
+
+L'exécutable n'est pas signé : au premier lancement, Windows SmartScreen
+affiche « Windows a protégé votre ordinateur ». Cliquer « Informations
+complémentaires », puis « Exécuter quand même ».
+
+Mise à jour : lancer l'installateur de la nouvelle version par-dessus.
+Les données (`%USERPROFILE%\Budget\budget.sqlite`) ne sont jamais touchées
+par l'installation, la mise à jour ou la désinstallation.
+
+Publier une version : `git tag v0.2.0 && git push origin v0.2.0` ; l'action
+GitHub construit l'installateur et le joint à la version.
+
+## Lancer depuis le code source
 
 ```
 python -m venv .venv
 .venv/bin/pip install -e .                 # Windows : .venv\Scripts\pip install -e .
 .venv/bin/budget                            # Windows : .venv\Scripts\budget
 ```
+
+Ou, sans terminal et dans une fenêtre : `pip install -e ".[app]"` puis
+`budget-app` (Windows : `.venv\Scripts\budget-app.exe`, qu'on peut épingler).
 
 L'application s'ouvre dans le navigateur à l'adresse http://127.0.0.1:8765 et
 n'est accessible que depuis cet ordinateur. Les données sont dans
