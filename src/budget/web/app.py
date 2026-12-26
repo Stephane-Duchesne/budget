@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import tempfile
 from urllib.parse import quote
@@ -311,6 +312,31 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         categorize.confirm(db, ids)
         return RedirectResponse(_safe_back(str(form.get("back", ""))), status_code=303)
 
+    def transfer_target(typed: str):
+        """Compte visé si le texte tapé désigne un virement, sinon None (« unknown » : compte introuvable).
+
+        « Virement : Visa » (proposé dans la liste), un nom de compte seul, ou « [Visa] » comme
+        dans Quicken. Une catégorie qui porte exactement ce nom garde la priorité.
+        """
+        bracket = re.fullmatch(r"\[\s*(.*?)\s*\]", typed)
+        if bracket:
+            return find_account(bracket[1]) or "unknown"
+        if not typed or categorize.find_or_create_category(db, typed) is not None:
+            return None
+        prefixed = re.fullmatch(r"virement\s*:\s*(.+)", typed, re.IGNORECASE)
+        if prefixed:
+            return find_account(prefixed[1]) or "unknown"
+        rows = db.execute("SELECT id, name FROM accounts WHERE closed = 0").fetchall()
+        return next((a for a in rows if a["name"].casefold() == typed.casefold()), None)
+
+    def find_account(name: str):
+        """Compte nommé entre crochets : nom exact, sinon seul compte dont le nom commence ainsi."""
+        rows = db.execute("SELECT id, name FROM accounts WHERE closed = 0").fetchall()
+        key = name.casefold()
+        exact = [a for a in rows if a["name"].casefold() == key]
+        prefix = [a for a in rows if a["name"].casefold().startswith(key)]
+        return exact[0] if exact else (prefix[0] if len(prefix) == 1 and key else None)
+
     @app.post("/api/transactions/{tx_id}/categorie")
     async def api_set_category(tx_id: int, request: Request):
         body = await request.json()
@@ -318,6 +344,17 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if t is None or t["transfer_id"]:
             return JSONResponse({"error": "Transaction introuvable ou virement."}, status_code=400)
         typed = str(body.get("category", "")).strip()
+        acct = transfer_target(typed)
+        if acct == "unknown":
+            return JSONResponse({"error": "Compte inconnu : " + typed}, status_code=400)
+        if acct is not None:
+            result = transfers.to_account(db, tx_id, acct["id"])
+            if result == "choose":
+                return {"ok": True, "choose": f"/transactions/{tx_id}?choisir=1"}
+            if result == "error":
+                return JSONResponse({"error": "Un virement doit aller vers un autre compte."}, status_code=400)
+            label = f"Virement : {acct['name']}" + (" (en attente)" if result == "pending" else "")
+            return {"ok": True, "transfer": label, "pending": result == "pending"}
         if not typed:
             categorize.set_category(db, tx_id, None)
             return {"ok": True, "category": "", "updated": []}

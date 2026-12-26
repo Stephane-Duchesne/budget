@@ -120,11 +120,43 @@ def test_ecran_de_la_transaction(tmp_path):
     assert "Paiement A" in page and "Paiement B" in page and "Lier en virement" in page
     # Choisir un compte où deux transactions conviennent renvoie au choix.
     client.post("/transactions/3/virement", data={"with_tx": "2", "back": "/transactions"})
-    assert "Virement : Marge" in client.get("/transactions").text
+    assert '<span class="tag">Virement : Marge' in client.get("/transactions").text
     page = client.get("/transactions/3").text
     assert "Défaire le virement" in page
     client.post("/transactions/3/defaire-virement", data={"back": "/transactions"})
-    assert "Virement : Marge" not in client.get("/transactions").text
+    assert '<span class="tag">Virement : Marge' not in client.get("/transactions").text
 
     r = client.post("/virements/detecter")
     assert "0 virement lié" in r.text and "plusieurs contreparties" in r.text
+
+
+def test_compte_entre_crochets_comme_quicken(tmp_path):
+    client = TestClient(create_app(tmp_path / "t.sqlite"))
+    for name, nature in (("Chèques", "asset"), ("Visa Desjardins", "liability")):
+        client.post("/comptes/nouveau", data={"name": name, "kind": "imported", "nature": nature, "opening": "0"})
+    db = store.connect(tmp_path / "t.sqlite")
+    add(db, 1, [(2, "-40.00", "Paiement"), (5, "-9.00", "Autre")], "chq")
+    db.execute("UPDATE transactions SET status = 'confirmed'")   # pas de liaison automatique
+    db.commit()
+    add(db, 2, [(3, "40.00", "PAIEMENT CAISSE")], "visa")
+
+    assert "Virement : Visa Desjardins" in client.get("/transactions").text   # proposé dans la liste
+
+    r = client.post("/api/transactions/1/categorie", json={"category": "visa desjardins"})
+    assert r.json() == {"ok": True, "transfer": "Virement : Visa Desjardins", "pending": False}
+    assert pair(db, "Paiement")[1]["payee"] == "PAIEMENT CAISSE"
+
+    # « Virement : » + début du nom ; sans contrepartie, le virement attend le relevé.
+    r = client.post("/api/transactions/2/categorie", json={"category": "Virement : Visa"})
+    assert r.json()["pending"] is True
+    # Les crochets de Quicken marchent aussi.
+    client.post("/transactions/2/defaire-virement", data={"back": "/transactions"})
+    assert client.post("/api/transactions/2/categorie", json={"category": "[Visa]"}).json()["pending"] is True
+
+    r = client.post("/api/transactions/2/categorie", json={"category": "Virement : Inconnu"})
+    assert r.status_code == 400 and "Compte inconnu" in r.json()["error"]
+    # Une catégorie du même nom qu'un compte reste une catégorie.
+    db.execute("INSERT INTO categories (name) VALUES ('Visa Desjardins')")
+    db.commit()
+    client.post("/api/transactions/2/categorie", json={"category": "Visa Desjardins"})
+    assert db.execute("SELECT transfer_account_id FROM transactions WHERE id = 2").fetchone()[0] is None

@@ -53,11 +53,12 @@
 {% else %}
 <div class="card empty">Aucune transaction. <a href="/importer">Importer un relevé</a></div>
 {% endif %}
-<datalist id="cats">{% for c in category_list %}<option value="{{ c }}">{% endfor %}</datalist>
-<p class="meta hint">Tapez quelques lettres d'une catégorie (ex. « pharm ») puis Entrée : la catégorie est confirmée, mémorisée pour ce marchand et proposée pour ses autres transactions. ✓ confirme une proposition. Échap annule.</p>
+<datalist id="cats">{% for c in category_list %}<option value="{{ c }}">{% endfor %}{% for a in accounts %}<option value="Virement : {{ a.name }}">{% endfor %}</datalist>
+<p class="meta hint">Tapez quelques lettres d'une catégorie (ex. « pharm ») puis Entrée : la catégorie est confirmée, mémorisée pour ce marchand et proposée pour ses autres transactions. ✓ confirme une proposition. Échap annule. Pour un virement entre vos comptes, tapez le nom du compte (ex. « Visa ») ou choisissez « Virement : Visa ».</p>
 <script>
 (function () {
   const known = new Set([...document.querySelectorAll('#cats option')].map(o => o.value.toLowerCase()));
+  const accounts = new Set({{ accounts|map(attribute='name')|map('lower')|list|tojson }});
   const inputs = () => [...document.querySelectorAll('input.cat')];
   function markConfirmed(input, value) {
     const box = input.closest('.catedit');
@@ -70,7 +71,8 @@
     const value = input.value.trim();
     if (value === input.dataset.orig && !input.closest('.proposed')) return true;
     let create = false;
-    if (value && !known.has(value.toLowerCase().replace(/\s*:\s*/g, ' : '))) {
+    const isTransfer = /^\[.*\]$/.test(value) || /^virement\s*:/i.test(value) || accounts.has(value.toLowerCase());
+    if (value && !isTransfer && !known.has(value.toLowerCase().replace(/\s*:\s*/g, ' : '))) {
       if (!confirm('Créer la catégorie « ' + value + ' » ?')) { input.value = input.dataset.orig; return false; }
       create = true;
     }
@@ -80,6 +82,11 @@
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({category: value, create})});
       const data = await r.json();
       if (!r.ok) { alert(data.error || 'Catégorie inconnue'); input.value = input.dataset.orig; return false; }
+      if (data.choose) { window.location = data.choose + '&back=' + encodeURIComponent(location.pathname + location.search); return false; }
+      if (data.transfer) {
+        const tag = document.createElement('span'); tag.className = 'tag' + (data.pending ? ' probable' : ''); tag.textContent = data.transfer;
+        input.closest('.catedit').replaceWith(tag); return true;
+      }
       if (create) { known.add(data.category.toLowerCase()); const o = document.createElement('option'); o.value = data.category; document.getElementById('cats').append(o); }
       markConfirmed(input, data.category);
       for (const id of data.updated) {
@@ -96,7 +103,8 @@
     if (e.key === 'Escape') { input.value = input.dataset.orig; input.blur(); }
     if (e.key === 'Enter') {
       e.preventDefault();
-      if (await save(input)) { const all = inputs(); const next = all[all.indexOf(input) + 1]; if (next) { next.focus(); next.select(); } }
+      const all = inputs(); const next = all[all.indexOf(input) + 1];
+      if (await save(input) && next) { next.focus(); next.select(); }
     }
   });
   document.addEventListener('change', e => { if (e.target.matches('input.cat')) save(e.target); });
