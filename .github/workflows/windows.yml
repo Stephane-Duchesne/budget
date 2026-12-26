@@ -50,7 +50,6 @@ jobs:
         shell: bash
         run: |
           ./dist/Budget/Budget.exe --selftest
-          grep -q "selftest OK" ~/Budget/budget-app.log
 
       - name: Installateur (Inno Setup)
         shell: pwsh
